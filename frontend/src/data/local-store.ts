@@ -27,13 +27,10 @@ function readStorage(): Record<string, EntryRow[]> {
   }
 }
 
-let cache: Record<string, EntryRow[]> | null = null
-
+// 每次读取都直接取 localStorage 的最新内容：交班人可能在另一处（其他标签页/会话）
+// 刚撤回旧节点又补了新节点，接班人重新查询时必须看到最新范围，不能沿用旧缓存。
 export function allRows(): Record<string, EntryRow[]> {
-  if (cache === null) {
-    cache = readStorage()
-  }
-  return cache
+  return readStorage()
 }
 
 export function listRows(key: string): EntryRow[] {
@@ -42,7 +39,6 @@ export function listRows(key: string): EntryRow[] {
 
 export function saveRows(key: string, rows: EntryRow[]): void {
   const next = { ...allRows(), [key]: rows }
-  cache = next
   if (typeof window !== 'undefined' && window.localStorage) {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
   }

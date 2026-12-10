@@ -19,8 +19,9 @@ export function filterRows(rows: EntryRow[], filters: Record<string, string>): E
   if (pairs.length === 0) {
     return rows
   }
+  // 按完整编号精确匹配：查 S-1 不能带出 S-10 这样开头相同的记录。
   return rows.filter((row) =>
-    pairs.every(([field, value]) => String(row[field] ?? '').includes(value.trim())),
+    pairs.every(([field, value]) => String(row[field] ?? '').trim() === value.trim()),
   )
 }
 
@@ -59,14 +60,38 @@ export function runAction(key: string, id: number, action: string): ActionResult
   if (index < 0) {
     return { ok: false, message: `没有找到编号为 ${id} 的${meta.entity}` }
   }
+  const lastStatus = meta.statuses[meta.statuses.length - 1]
+  // 已撤回的节点是终态：旧节点只留回执可查，不能再办理，避免误办另一份样品。
+  if (rows[index].status === lastStatus) {
+    return { ok: false, message: `该${meta.entity}已撤回，仅可查看原回执，不能再执行「${action}」` }
+  }
   const hold = meta.hold
+  let receiptNote = ''
   if (hold && action === hold.action) {
-    const link = rows[index][hold.match_field]
-    if (!link || listRows(hold.source).some(row => row[hold.match_field] === link && row.status === hold.source_status)) {
+    const link = String(rows[index][hold.match_field] ?? '').trim()
+    const sourceField = hold.source_match_field ?? hold.match_field
+    // 跨模块核对同样按完整编号精确匹配，开头相同的其他编号不能带入。
+    const matched = link
+      ? listRows(hold.source).filter(
+          (row) => String(row[sourceField] ?? '').trim() === link && row.status === hold.source_status,
+        )
+      : []
+    if (hold.mode === 'require') {
+      // 只查得到样品、尚无实际签收（来源模块没有达到要求状态的记录）时不能确认。
+      if (!link || matched.length === 0) {
+        return { ok: false, message: hold.message.split('{link}').join(link || '（空）') }
+      }
+      if (hold.receipt_fields) {
+        const current = matched[matched.length - 1]
+        const parts = Object.entries(hold.receipt_fields).map(
+          ([label, field]) => `${label}「${String(current[field] ?? '')}」`,
+        )
+        receiptNote = `（${parts.join('，')}）`
+      }
+    } else if (!link || matched.length > 0) {
       return { ok: false, message: hold.message }
     }
   }
-  const lastStatus = meta.statuses[meta.statuses.length - 1]
   const updated: EntryRow = {
     ...rows[index],
     status: target,
@@ -76,7 +101,7 @@ export function runAction(key: string, id: number, action: string): ActionResult
   const next = [...rows]
   next[index] = updated
   saveRows(key, next)
-  return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」` }
+  return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」${receiptNote}` }
 }
 
 export function resetModule(key: string): PageResult {

@@ -28,7 +28,7 @@
       </span>
     </p>
 
-    <form class="filter-bar" @submit.prevent="reload">
+    <form class="filter-bar" @submit.prevent="applyFilters">
       <label v-for="field in filterFields" :key="field" class="filter-item">
         <span>{{ field }}</span>
         <input v-model="filters[field]" :data-testid="`filter-${field}`" :placeholder="`按${field}检索`" />
@@ -88,6 +88,7 @@
 
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
+      <span v-if="noticeMessage" class="notice-text" data-testid="action-notice">{{ noticeMessage }}</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
     </footer>
 
@@ -173,7 +174,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import {
   createEntry,
@@ -193,9 +195,12 @@ import {
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
+const route = useRoute()
+const router = useRouter()
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
+const noticeMessage = ref('')
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
@@ -242,10 +247,49 @@ function applyCrossMark() {
   void reload()
 }
 
+// 查询条件同步进地址栏：浏览器返回到原查找位置时，能按同一份完整编号重新定位同一次办理，
+// 不会因为列表被重置成全量范围而在另一份样品上确认领取。
+function filtersFromQuery(query: Record<string, unknown>): Record<string, string> {
+  const picked: Record<string, string> = {}
+  for (const field of filterFields) {
+    const raw = query[field]
+    const value = Array.isArray(raw) ? raw[0] : raw
+    if (typeof value === 'string' && value.trim() !== '') {
+      picked[field] = value
+    }
+  }
+  return picked
+}
+
+async function applyFilters() {
+  errorMessage.value = ''
+  noticeMessage.value = ''
+  const query: Record<string, string> = {}
+  for (const field of filterFields) {
+    const value = filters.value[field]?.trim() ?? ''
+    if (value !== '') {
+      query[field] = value
+    }
+  }
+  await router.replace({ query }).catch(() => undefined)
+  await reload()
+}
+
 function resetFilters() {
   filters.value = {}
+  errorMessage.value = ''
+  noticeMessage.value = ''
+  void router.replace({ query: {} }).catch(() => undefined)
   void reload()
 }
+
+watch(
+  () => route.query,
+  (query) => {
+    filters.value = filtersFromQuery(query as Record<string, unknown>)
+    void reload()
+  },
+)
 
 async function exportRows() {
   errorMessage.value = ''
@@ -279,10 +323,13 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  noticeMessage.value = ''
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
     await reload()
+    // 办理回执（含签收节点、签收人、签收回执）留在页面上，方便班组核对。
+    noticeMessage.value = result.message
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
   }
@@ -302,5 +349,8 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+onMounted(() => {
+  filters.value = filtersFromQuery(route.query as Record<string, unknown>)
+  void reload()
+})
 </script>
